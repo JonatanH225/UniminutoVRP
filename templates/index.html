@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Optimizador de Rutas</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.css" />
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.js"></script>
+</head>
+<body>
+
+  <!-- Header -->
+  <header>
+    <div class="logo-container">
+      <img src="static/logo.png" alt="Logo" class="logo">
+    </div>
+    <div class="title-container">
+      <h1>Optimizador de Rutas</h1>
+    </div>
+  </header>
+
+  <h1>Optimizador de Rutas por Vehículo</h1>
+
+  <!-- Formulario -->
+  <form id="formulario">
+    <a href="{{ url_for('static', filename='Data TPS.xlsx') }}" class="boton-descarga" download>
+      📥 Descargar archivo de ejemplo
+    </a>
+    <label id="drop-area" for="archivo">
+      <div class="upload-icon">📁</div>
+      <p class="drop-text">Arrastra tu archivo aquí o haz clic para cargar</p>
+      <p class="file-name" id="nombre-archivo">No se ha seleccionado ningún archivo</p>
+    </label>
+    <input type="file" id="archivo" accept=".xlsx" required hidden />
+    <button type="submit" id="boton-enviar">Optimizar Rutas</button>
+    <div id="spinner" class="spinner" style="display: none;"></div>
+    <p id="mensaje-progreso" style="text-align:center; color:#041c6c; font-weight:bold; margin-top:10px;"></p>
+  </form>
+
+  <div id="resultados" class="resultado" style="display: none;">
+    <h2>Rutas Asignadas</h2>
+    <div style="text-align:center; margin-top:20px;">
+      <a href="/descargar_excel" class="boton-descarga" download>
+        📥 Descargar resultados en Excel
+      </a>
+    </div>
+    <br>
+    <table id="tablaResultados">
+      <thead>
+        <tr>
+          <th>Vehículo</th>
+          <th>Placa</th>
+          <th>Conductor</th>
+          <th>Ruta</th>
+          <th>Distancia (km)</th>
+          <th>Inicio</th>
+          <th>Duración (min)</th>
+          <th>Fin Estimado</th>
+          <th>Mapa</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <div id="mapa-container">
+    <h2>Mapa de Rutas</h2>
+    <label for="selectorVehiculo">Mostrar rutas de:</label>
+    <select id="selectorVehiculo">
+      <option value="todos">Todos</option>
+    </select>
+    <div id="map" style="height: 500px; width: 100%; margin-top:10px;"></div>
+  </div>
+
+  <audio id="audio-ding" src="{{ url_for('static', filename='ding.wav') }}" preload="auto"></audio>
+
+  <script>
+
+  function sameCoord(a, b, tol = 1e-5) {
+    return Math.abs(a[0] - b[0]) < tol && Math.abs(a[1] - b[1]) < tol;
+  }
+  const form = document.getElementById("formulario");
+  const archivoInput = document.getElementById("archivo");
+  const nombreArchivo = document.getElementById("nombre-archivo");
+  const dropArea = document.getElementById("drop-area");
+  const spinner = document.getElementById("spinner");
+  const submitButton = document.getElementById("boton-enviar");
+  const mensajeElemento = document.getElementById("mensaje-progreso");
+  const audioDing = document.getElementById("audio-ding");
+  const selectorVehiculo = document.getElementById("selectorVehiculo");
+
+  // Inicializar mapa
+  var map = L.map('map').setView([4.65, -74.1], 11);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '© OpenStreetMap'
+  }).addTo(map);
+
+  // Paleta y estado
+  const colores = ["red","blue","green","orange","purple","brown","black"];
+  let rutasDibujadas = [];          // [{ vehiculo, control, markers: [L.Marker,…] }]
+  let mensajeIntervalo = null;
+
+  // Iconos emoji (sin dependencias)
+    const iconBodega = L.icon({
+    iconUrl: 'static/bodega.png',
+    iconSize: [32, 32],
+    iconAnchor: [16, 32],
+    popupAnchor: [0, -32]
+  });
+
+  const iconTienda = L.icon({
+    iconUrl: 'static/tienda.png',
+    iconSize: [28, 28],
+    iconAnchor: [14, 28],
+    popupAnchor: [0, -28]
+  });
+
+  const iconEntrega = L.icon({
+    iconUrl: 'static/entrega.png',
+    iconSize: [28, 28],
+    iconAnchor: [14, 28],
+    popupAnchor: [0, -28]
+  });
+
+  // Mensajes progresivos
+  function iniciarMensajes() {
+    const mensajes = [
+      "Procesando tu archivo",
+      "Calculando distancias óptimas",
+      "Seleccionando las mejores rutas",
+      "Asignando entregas a conductores",
+      "Casi listo"
+    ];
+    let mensajeIndex = 0;
+    let puntos = "";
+    const maxPuntos = 3;
+    mensajeElemento.textContent = mensajes[mensajeIndex] + puntos;
+
+    mensajeIntervalo = setInterval(() => {
+      if (puntos.length >= maxPuntos) {
+        mensajeIndex = (mensajeIndex + 1) % mensajes.length;
+        puntos = "";
+      } else {
+        puntos += ".";
+      }
+      mensajeElemento.textContent = mensajes[mensajeIndex] + puntos;
+    }, 500);
+  }
+  function detenerMensajes() {
+    if (mensajeIntervalo) clearInterval(mensajeIntervalo);
+    mensajeIntervalo = null;
+    mensajeElemento.textContent = "";
+  }
+
+  // Pintar rutas con OSRM + marcadores personalizados
+  function pintarRutasMapa(rutas) {
+    // Limpiar rutas y marcadores anteriores
+    rutasDibujadas.forEach(r => {
+      map.removeControl(r.control);
+      r.markers.forEach(m => map.removeLayer(m));
+    });
+    rutasDibujadas = [];
+    selectorVehiculo.innerHTML = `<option value="todos">Todos</option>`;
+
+    const previo = mensajeElemento.textContent;
+    mensajeElemento.textContent = "Trazando rutas en el mapa…";
+    let pendientes = rutas.length;
+
+    rutas.forEach((vehiculo, idx) => {
+      const color = colores[idx % colores.length];
+
+      const control = L.Routing.control({
+        waypoints: (vehiculo.coords || []).map(c => L.latLng(c[0], c[1])),
+        lineOptions: { styles: [{ color, weight: 5 }] },
+        routeWhileDragging: false,
+        addWaypoints: false,
+        draggableWaypoints: false,
+        createMarker: () => null
+      });
+
+      // Marcadores personalizados: primera coord = bodega; resto = tiendas (evita marcar la bodega final)
+      const markers = [];
+      if (vehiculo.coords && vehiculo.coords.length > 0) {
+        const coords = vehiculo.coords;
+        const n = coords.length;
+
+        // BODEGA (inicio)
+        const [lat0, lon0] = coords[0];
+        const mBod = L.marker([lat0, lon0], { icon: iconBodega })
+          .bindPopup(`<b>Bodega</b><br>${vehiculo.placa} · ${vehiculo.conductor}`)
+          .addTo(map);
+        markers.push(mBod);
+
+        // ¿El último punto es otra vez la bodega?
+        const endsAtDepot = n > 1 && sameCoord(coords[n - 1], coords[0]);
+
+        // TIENDAS: del 1 hasta (n-1) si cierra en bodega; si no, hasta n
+        const lastIndex = endsAtDepot ? n - 1 : n;
+        for (let i = 1; i < lastIndex; i++) {
+          const [lat, lon] = coords[i];
+          const m = L.marker([lat, lon], { icon: iconTienda })
+            .bindPopup(`<b>Punto ${i}</b><br>${vehiculo.placa} · ${vehiculo.conductor}`)
+            .addTo(map);
+          markers.push(m);
+        }
+}
+
+      control.on('routesfound', () => {
+        pendientes -= 1;
+        if (pendientes === 0) {
+          // Ajuste de vista tomando la primera ruta trazada disponible
+          try {
+            const coords = rutasDibujadas.find(rr => rr.control._routes && rr.control._routes[0])?._routes[0]?.coordinates;
+            if (coords && coords.length) {
+              map.fitBounds(L.polyline(coords).getBounds(), { padding: [20, 20] });
+            }
+          } catch (_) {}
+          mensajeElemento.textContent = previo || "";
+        }
+      });
+
+      control.addTo(map);
+      rutasDibujadas.push({ vehiculo: vehiculo.placa, control, markers });
+
+      // Opción en el selector
+      const option = document.createElement("option");
+      option.value = vehiculo.placa;
+      option.textContent = `${vehiculo.placa} · ${vehiculo.conductor}`;
+      selectorVehiculo.appendChild(option);
+    });
+  }
+
+  // Filtrar rutas y marcadores por vehículo
+  selectorVehiculo.addEventListener("change", () => {
+    const seleccionado = selectorVehiculo.value;
+    rutasDibujadas.forEach(r => {
+      const show = (seleccionado === "todos" || r.vehiculo === seleccionado);
+      if (show) {
+        map.addControl(r.control);
+        r.markers.forEach(m => map.addLayer(m));
+      } else {
+        map.removeControl(r.control);
+        r.markers.forEach(m => map.removeLayer(m));
+      }
+    });
+  });
+
+  // Submit
+  form.addEventListener("submit", async function (e) {
+    e.preventDefault();
+    const archivo = archivoInput.files[0];
+    if (!archivo) { alert("Por favor, selecciona un archivo."); return; }
+
+    // UI bloqueada
+    dropArea.classList.add("disabled");
+    archivoInput.classList.add("disabled");
+    submitButton.classList.add("disabled");
+    spinner.style.display = "block";
+    iniciarMensajes();
+
+    const formData = new FormData();
+    formData.append("file", archivo);
+
+    try {
+      const respuesta = await fetch("/asignar_rutas", { method: "POST", body: formData });
+      const rutas = await respuesta.json();
+
+      // Tabla
+      const contenedor = document.getElementById("resultados");
+      const tbody = document.querySelector("#tablaResultados tbody");
+      tbody.innerHTML = "";
+
+      rutas.forEach((ruta, index) => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>Vehículo ${index + 1}</td>
+          <td>${ruta.placa}</td>
+          <td>${ruta.conductor}</td>
+          <td>${(ruta.ruta || []).join(" → ")}</td>
+          <td>${ruta.distancia}</td>
+          <td>${ruta.hora_inicio}</td>
+          <td>${ruta.tiempo_min}</td>
+          <td>${ruta.hora_fin_estimada}</td>
+          <td><a href="${ruta.link}" target="_blank" class="map-link">Ver Ruta</a></td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      contenedor.style.display = "block";
+      audioDing.play();
+
+      // Mapa con OSRM + iconos
+      pintarRutasMapa(rutas);
+
+    } catch (error) {
+      alert("Hubo un error al procesar el archivo.");
+      console.error(error);
+    } finally {
+      detenerMensajes();
+      spinner.style.display = "none";
+      dropArea.classList.remove("disabled");
+      archivoInput.classList.remove("disabled");
+      submitButton.classList.remove("disabled");
+    }
+  });
+
+  // Nombre del archivo
+  archivoInput.addEventListener("change", () => {
+    nombreArchivo.textContent = archivoInput.files[0]?.name || "No se ha seleccionado ningún archivo";
+  });
+  </script>
+</body>
+</html>

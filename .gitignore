@@ -1,0 +1,36 @@
+# Carpetas de compilación/ejecutables
+dist/
+build/
+*.exe
+*.pkg
+
+# Archivos de Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Entornos virtuales
+venv/
+.env/
+.venv/
+
+# Archivos temporales / logs
+*.log
+*.tmp
+*.bak
+*.swp
+
+# Configuración del sistema
+.DS_Store
+Thumbs.db
+
+# Archivos de IDE
+.vscode/
+.idea/
+
+# Archivos de datos temporales
+*.sqlite3
+*.db
+*.csv
+*.json
